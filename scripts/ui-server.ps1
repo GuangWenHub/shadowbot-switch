@@ -354,6 +354,7 @@ function Get-UiState($Request) {
         }
         $directory = $script:Ui.Detected.value
     }
+    $script:Ui.DisplayedDirectory = $directory
     $attachment = $null
     if ($installed -and $installation.agentPath) {
         $attachment = Get-ShadowBotAttachment $state $installation.agentPath $selected $bundled.id
@@ -397,6 +398,7 @@ function Start-UiJob($Request) {
     $script:Ui.JobCount++
     $script:Ui.Job = @{
         LocalOnly = [bool]$Request.localOnly; Id = $script:Ui.JobCount; Cmd = [string]$Request.cmd; Harness = [string]$Request.harness
+        Directory = $Request.shadowbotDir ?? $script:Ui.DisplayedDirectory
         Process = $process; WaitControl = $waitControl; Lines = [Collections.Generic.List[string]]::new()
         Out = $process.StandardOutput.ReadLineAsync(); Err = $process.StandardError.ReadLineAsync()
         Done = $false; ExitCode = $null; Stopped = $false; Started = [DateTime]::UtcNow; ExitedAt = $null
@@ -587,10 +589,16 @@ function Invoke-UiApi([string]$Path, $Request) {
         '/api/shadowbot/force-exit' {
             if ($Request.confirmed -isnot [bool] -or !$Request.confirmed) { throw '请先确认强制退出风险。' }
             $job = $script:Ui.Job
-            if ($job -and !$job.Done -and !$job.WaitControl.Waiting.WaitOne(0)) { throw '当前任务没有在等待影刀退出。' }
-            $directory = @(Get-ShadowBotDirectoryCandidates (Join-Path $script:Ui.State 'install.json') | Select-Object -First 1)[0]
-            if (!$directory -or $directory -ne $Request.directory) { throw '影刀安装目录未确认，请核对 Harness 页面显示的安装目录。' }
-            return Stop-ShadowBotForSwitch $directory
+            $active = $job -and !$job.Done
+            $selected = if ($active) { $job.Directory } else { $script:Ui.DisplayedDirectory }
+            $directory = Resolve-ShadowBotDirectories @($selected)
+            if (!(Test-ShadowBotPathEqual $directory (Assert-UiPath $Request.directory))) { throw '影刀安装目录未确认，请核对 Harness 页面显示的安装目录。' }
+            if (!$active) { return Stop-ShadowBotForSwitch $directory }
+            Enter-SwitchWaitGate $job.WaitControl
+            try {
+                if ($job.Process.HasExited -or !$job.WaitControl.Waiting.WaitOne(0)) { throw '当前任务没有在等待影刀退出。' }
+                return Stop-ShadowBotForSwitch $directory
+            } finally { $job.WaitControl.Gate.ReleaseMutex() }
         }
         '/api/state' { return Get-UiState $Request }
         '/api/run' { return Invoke-UiControl (ConvertTo-UiCommand $Request) }

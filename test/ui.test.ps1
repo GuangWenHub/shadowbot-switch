@@ -177,6 +177,33 @@ try {
     if ($view.installed -or $view.ready -or $view.selected -cne 'original' -or $pi.installed -or $view.shadowbot.directory -cne 'D:\ShadowBot') { throw 'State before installation is wrong.' }
     Assert-Throws { Get-UiState @{ shadowbotDir = 'ShadowBot' } } '完整路径' 'A relative ShadowBot directory must be refused.'
     $shadowbotHome = Join-Path $root 'ShadowBot'
+    New-Item -ItemType Directory -Path $shadowbotHome | Out-Null
+    New-Item -ItemType File -Path (Join-Path $shadowbotHome 'ShadowBot.exe') | Out-Null
+    & {
+        function Stop-ShadowBotForSwitch($Directory) { @{ directory=$Directory } }
+        $view = Get-UiState @{shadowbotDir=$shadowbotHome}
+        $request = @{confirmed=$true; directory=$view.shadowbot.directory}
+        if ((Invoke-UiApi '/api/shadowbot/force-exit' $request).directory -ne $shadowbotHome) { throw 'Manual installation was rejected.' }
+        Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' @{confirmed=$true; directory=$root} } '未确认' 'Accepted a different installation.'
+        Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' @{confirmed=$false; directory=$shadowbotHome} } '确认' 'Accepted an unconfirmed exit.'
+    }
+    & {
+        $support = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ShadowBot'
+        $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+        $unreadable = [pscustomobject]@{SessionId=$session; ProcessName='ShadowBot.Inaccessible'}
+        $unreadable | Add-Member ScriptProperty Path { throw 'Access denied' }
+        function Get-Process {
+            $unreadable
+            foreach ($arch in 'X64','X86') {
+                [pscustomobject]@{SessionId=$session; ProcessName='ShadowBot.ChromeBridge'; Path="$support/support_$arch/Chrome/ShadowBot.ChromeBridge.exe"}
+            }
+            [pscustomobject]@{SessionId=$session+1; ProcessName='ShadowBot.Shell'; Path="$shadowbotHome\ShadowBot.Shell.exe"}
+            [pscustomobject]@{SessionId=$session; ProcessName='python'; Path="$root\python.exe"}
+        }
+        $targets = @(Get-ShadowBotExitTargets $shadowbotHome)
+        if ($targets.Count -ne 1 -or $targets[0].Path -notmatch 'support_X86') { throw 'Wrong force-exit targets.' }
+        if (@(Get-SwitchProcesses | Where-Object ProcessName -eq 'ShadowBot.ChromeBridge').Count -ne 1) { throw 'Wait and force-exit disagree on ChromeBridge.' }
+    }
     @{ agentPath = (Join-Path (Join-Path $shadowbotHome 'agent') 'opencode.exe'); harnesses = @{ pi = @{ version = '1.5.2' } } } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $state 'install.json')
     @{ mode = 'pi' } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $state 'backend.json')
     Set-Content -LiteralPath (Join-Path $state 'switch.pending.json') -Value '{}'
@@ -301,6 +328,25 @@ try {
     Wait-TestJob { $script:Ui.Job.Done }
     $progress = Get-UiJobProgress @{ id = $script:Ui.Job.Id }
     if (!$progress.stopped -or $progress.waiting -or $progress.exitCode -eq 0 -or (Test-Path (Join-Path $jobProject 'changed'))) { throw 'Cancellation must be acknowledged before any mutation.' }
+
+    # The final wait cannot finish while force-exit is still inspecting its result.
+    $script:Ui.DisplayedDirectory = $shadowbotHome
+    Start-TestJob @('running', 'race')
+    Wait-TestJob { (Get-UiJobProgress @{ id = $script:Ui.Job.Id }).waiting }
+    & {
+        function Stop-ShadowBotForSwitch($Directory) {
+            Remove-Item -LiteralPath (Join-Path $jobProject 'running')
+            Wait-TestJob { Test-Path (Join-Path $jobProject 'snapshot') }
+            Set-Content (Join-Path $jobProject 'release') 'continue'
+            Start-Sleep -Milliseconds 700
+            if (Test-Path (Join-Path $jobProject 'changed')) { throw 'Mutation started during force-exit.' }
+        }
+        Invoke-UiApi '/api/shadowbot/force-exit' @{confirmed=$true; directory=$shadowbotHome}
+        Wait-TestJob { Test-Path (Join-Path $jobProject 'changed') }
+        Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' @{confirmed=$true; directory=$shadowbotHome} } '没有在等待' 'Late force-exit accepted.'
+    }
+    Set-Content (Join-Path $jobProject 'finish') 'continue'
+    Wait-TestJob { $script:Ui.Job.Done }
 
     # A cancellation racing with the final process snapshot must not kill the job.
     Start-TestJob @('running', 'race')

@@ -1,7 +1,13 @@
+function Test-SharedChromeBridge([string]$Name, [string]$Path) {
+    if ($Name -ne 'ShadowBot.ChromeBridge' -or !$Path) { return $false }
+    $shared = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ShadowBot\support_X64\Chrome\ShadowBot.ChromeBridge.exe'
+    [IO.Path]::GetFullPath($Path) -eq $shared
+}
+
 function Get-SwitchProcesses {
-    $browserBridge = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ShadowBot/support_X64/Chrome/ShadowBot.ChromeBridge.exe'
     @(Get-Process -Name 'ShadowBot*', 'opencode' -ErrorAction SilentlyContinue | Where-Object {
-        $_.ProcessName -ne 'shadowbot-pi' -and ($_.ProcessName -ne 'ShadowBot.ChromeBridge' -or $_.Path -ne $browserBridge)
+        try { $_.ProcessName -ne 'shadowbot-pi' -and !(Test-SharedChromeBridge $_.ProcessName $_.Path) }
+        catch { $true } # An unidentified blocker must not permit a switch.
     })
 }
 
@@ -10,14 +16,17 @@ function Get-ShadowBotExitTargets([string]$Directory) {
     $support = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ShadowBot'
     $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
     foreach ($process in Get-Process) {
-        if ($process.SessionId -ne $session -or $process.ProcessName -eq 'shadowbot-pi') { continue }
-        $path = $process.Path
-        if (!$path) { continue }
+        try {
+            if ($process.SessionId -ne $session) { continue }
+            $name = $process.ProcessName
+            $path = $process.Path
+            if (!$path -or $name -eq 'shadowbot-pi' -or (Test-SharedChromeBridge $name $path)) { continue }
+            $path = [IO.Path]::GetFullPath($path)
+        } catch { continue } # Exited or inaccessible; only stop positively identified processes.
         if ($path.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
             $relative = $path.Substring($root.Length)
             if ($relative -match '^shadowbot-\d+(\.\d+)+\\' -or $relative -match '^ShadowBot[^\\]*\.exe$') { $process }
-        } elseif ($process.ProcessName -like 'ShadowBot*' -and
-            $path -ne (Join-Path $support 'support_X64/Chrome/ShadowBot.ChromeBridge.exe') -and
+        } elseif ($name -like 'ShadowBot*' -and
             ($path.StartsWith((Join-Path $support 'support_X86\'), [StringComparison]::OrdinalIgnoreCase) -or
              $path.StartsWith((Join-Path $support 'support_X64\'), [StringComparison]::OrdinalIgnoreCase))) { $process }
     }
@@ -47,6 +56,8 @@ function Stop-ShadowBotForSwitch([string]$Directory) {
 function Open-SwitchWaitControl([string]$Name, [switch]$Create) {
     $control = @{ Name = $Name }
     try {
+        $control.Gate = if ($Create) { [Threading.Mutex]::new($false, "$Name-Gate") }
+            else { [Threading.Mutex]::OpenExisting("$Name-Gate") }
         foreach ($key in 'Waiting', 'Cancel', 'Stopped') {
             $control[$key] = if ($Create) {
                 [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::ManualReset, "$Name-$key")
@@ -60,9 +71,14 @@ function Open-SwitchWaitControl([string]$Name, [switch]$Create) {
 }
 
 function Close-SwitchWaitControl($Control) {
-    foreach ($key in 'Waiting', 'Cancel', 'Stopped') {
+    foreach ($key in 'Waiting', 'Cancel', 'Stopped', 'Gate') {
         if ($Control[$key]) { $Control[$key].Dispose() }
     }
+}
+
+function Enter-SwitchWaitGate($Control) {
+    try { [void]$Control.Gate.WaitOne() }
+    catch [Threading.AbandonedMutexException] { } # WaitOne granted ownership.
 }
 
 function Wait-SwitchProcesses([switch]$Wait, [int]$TimeoutSeconds = 300) {
@@ -93,8 +109,11 @@ function Wait-SwitchProcesses([switch]$Wait, [int]$TimeoutSeconds = 300) {
         }
     } finally {
         if ($control) {
-            [void]$control.Waiting.Reset()
-            Close-SwitchWaitControl $control
+            # Retire the waiting flag before mutation, under the same lock held
+            # by the UI from its eligibility check through the final process scan.
+            Enter-SwitchWaitGate $control
+            try { [void]$control.Waiting.Reset() }
+            finally { $control.Gate.ReleaseMutex(); Close-SwitchWaitControl $control }
         }
     }
 }
