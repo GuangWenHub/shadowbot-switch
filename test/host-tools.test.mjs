@@ -18,6 +18,17 @@ function setup(t) {
   return { root, asks, controller, tool, check: overrides => authorizeToolCall({ ...options, ...overrides }) };
 }
 const denied = reason => ({ allow: false, reason });
+
+test('terminal denies multiline commands before asking for approval', async t => {
+  const { check, asks } = setup(t);
+  const sessionRules = [{ permission: 'local_terminal', pattern: '*', action: 'deny' }];
+  for (const policies of [['deny'], ['allow', { local_terminal: 'deny' }], ['allow', {}, sessionRules]]) {
+    const result = await check({ name: 'local_terminal', args: { command: 'Write-Output one\r\nWrite-Output two' },
+      policy: { ...policy(policies), localTerminal: true } });
+    assert.deepEqual(result, denied('Tool denied by the workspace permission policy'));
+  }
+  assert.equal(asks.length, 0);
+});
 const allowed = { allow: true };
 
 test('authorization decision table for skills, questions and MCP tools', async t => {

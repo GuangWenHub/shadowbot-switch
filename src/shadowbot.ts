@@ -1,6 +1,6 @@
 import { appConfigFiles, appSkillDirectories } from './config-paths.js';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { loadSkillsFromDir } from './skills.js';
 import type { Skill } from './skills.js';
 import type { Config } from '@opencode-ai/sdk/v2';
@@ -11,10 +11,11 @@ import { officialSkillDirectories } from './host-skills.js';
 import type { SkillSources } from './host-skills.js';
 import { UserError } from './errors.js';
 
-export type UserSettings = { thinkingCommand?: boolean; enabledSkills?: string[]; disabledSkills?: string[]; mcpPermission?: Record<string, 'allow' | 'ask' | 'deny'> };
+export type UserSettings = { thinkingCommand?: boolean; localTerminal?: boolean; enabledSkills?: string[]; disabledSkills?: string[]; mcpPermission?: Record<string, 'allow' | 'ask' | 'deny'> };
 
 export function validateUserSettings(input: unknown, path: string): UserSettings {
   if (!object(input)) throw new UserError(`${path} 必须是 JSON 对象。`);
+  if (input.localTerminal !== undefined && typeof input.localTerminal !== 'boolean') throw new UserError(`${path}：localTerminal 必须是 true 或 false。`);
   if (input.thinkingCommand !== undefined && typeof input.thinkingCommand !== 'boolean') throw new UserError(`${path}：thinkingCommand 必须是 true 或 false。`);
   for (const key of ['enabledSkills', 'disabledSkills']) {
     if (input[key] !== undefined && (!Array.isArray(input[key]) || input[key].some(name => typeof name !== 'string'))) {
@@ -46,7 +47,9 @@ export function mergeUserSettings(current: UserSettings, file: UserSettings): Us
 export function settingsFromFiles(paths: string[], current: UserSettings = {}, application = false): UserSettings {
   for (const path of paths) {
     if (!existsSync(path)) continue;
-    const file = validateUserSettings(readJson(path), path);
+    const raw = readJson(path);
+    if (application && basename(dirname(path)) === '.pi' && object(raw)) delete raw.localTerminal;
+    const file = validateUserSettings(raw, path);
     if (application) delete file.thinkingCommand;
     current = mergeUserSettings(current, file);
   }

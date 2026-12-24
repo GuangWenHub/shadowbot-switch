@@ -3,7 +3,7 @@ import type { AssistantMessage, Part, Session, UserMessage } from '@opencode-ai/
 import type { AdapterContext, HarnessRuns, Prompt, RunInput } from '../adapter.js';
 import { copilot, emptyTokens } from '../config.js';
 import { isRequestError, isUserError, RequestError, UserError, userMessage } from '../errors.js';
-import { Interactions } from '../interactions.js';
+import { Interactions, permissionMayAllow } from '../interactions.js';
 import type { HostTool } from '../mcp/hub.js';
 import { installationThinkingSetting, skills } from '../shadowbot.js';
 import { databaseBusy, failure, id, type Meta, type Store } from '../store.js';
@@ -15,6 +15,7 @@ import { TurnRecorder } from './recorder.js';
 import { refreshFailureIsFatal, refreshRuntimeContext, turnRuntimeContext } from './runtime-context.js';
 import { contextSettings } from './tool-context.js';
 import { limitToolText } from './tool-output.js';
+import { terminalName, terminalTool } from './local-terminal.js';
 import { authorizeToolCall, hostToolNames, questionTool, skillTool, taskTool, turnToolPolicy, visibleMcpTools,
   type Authorization, type HostToolSpec } from './tools.js';
 import type { ImageBlock, InteractionTarget, ToolDescriptor, ToolReference } from './types.js';
@@ -232,8 +233,14 @@ class HostRuns<Model, Native> {
       const connectedTools = this.ctx.mcp.hostTools?.(markUncertain) ?? this.driver.legacyMcpTools?.(markUncertain) ?? new Map<string, HostTool>();
       const policy = turnToolPolicy(config, agent, session, prompt, this.agentDir, this.root);
       const mcp = visibleMcpTools(connectedTools, agent, policy);
+      const terminalEnabled = agent === copilot && this.ctx.capabilities?.localTerminal && policy.localTerminal && policy.enabled(terminalName);
+      if (terminalEnabled) mcp.delete(terminalName);
       const toolNames = [...mcp.keys(), ...hostToolNames(agent)].filter(policy.enabled);
       const hostTools = [skillTool(loadedSkills), questionTool({ interactions: this.interactions, interactionSession, reference: interactionTool, signal })];
+      if (terminalEnabled && permissionMayAllow(terminalName, ...policy.policies)) {
+        hostTools.push(terminalTool(this.root, signal));
+        toolNames.push(terminalName);
+      }
       if (agent === copilot) hostTools.push(taskTool({ run: (callID, args) => runExplorerTask({
         store: this.store, context: this.ctx.context, root: this.root, parent: session, tool: recorder!.reference(callID),
         args, signal, instructions: active.instructions, logPrefix: this.driver.logPrefix,

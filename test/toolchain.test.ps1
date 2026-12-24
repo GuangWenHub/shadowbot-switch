@@ -86,12 +86,19 @@ try {
     $runner = Join-Path $root 'fixture.ps1'
     Set-Content -LiteralPath $runner -Value @'
 $args -join '|' | Add-Content -LiteralPath (Join-Path $PSScriptRoot 'args')
+if ($args[0] -eq 'build') {
+    $output = $args[[array]::IndexOf($args, '-o') + 1]
+    New-Item -ItemType Directory -Path (Split-Path $output) -Force | Out-Null
+    Set-Content -LiteralPath $output -Value 'fixture launcher'
+}
 "$env:GOPROXY|$env:GONOPROXY|$env:GOMODCACHE" | Add-Content -LiteralPath (Join-Path $PSScriptRoot 'proxy')
 $global:LASTEXITCODE = 0
 '@
     $chain = @{ node = $runner; go = $runner; npm = 'npm'; tools = $root; source = $mirror }
     $previous = $env:GOPROXY
     Build-Bridge $root $chain -SkipTests
+    $launcher = Join-Path $root 'dist/launcher.exe'
+    if ((Get-FileHash -LiteralPath $launcher).Hash -ne (Get-FileHash -LiteralPath (Join-Path $root 'dist/opencode.exe')).Hash) { throw 'Bundled launcher differs from the bridge executable.' }
     if ($env:GOPROXY -cne $previous -or (Get-Content -LiteralPath (Join-Path $root 'proxy') -Raw) -notmatch [regex]::Escape($mirror.goproxy)) { throw 'Go proxy was not scoped to the build.' }
     $chain.source = $offline
     $externalNpm = Join-Path $root 'npm-cache'

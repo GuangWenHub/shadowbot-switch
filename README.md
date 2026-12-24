@@ -186,6 +186,14 @@ Skill 的内容、增删和权限在下一轮对话生效。启用 Skill 不会�
 
 首次使用需执行 `.\switch.ps1 update pi --wait` 更新运行时。如果 `/` 菜单里仍然没有 `thinking`，重新连接 Copilot 即可。已有同名的自定义 `thinking` 命令时，菜单入口优先使用你自己的。
 
+### 本机终端（Pi）
+
+首次使用时，先退出影刀，执行 `.\switch.ps1 update pi --local-only` 更新运行时，再到配置页的设置中开启「本机终端」。重新打开影刀后，Pi 主会话即可调用 `local_terminal`。默认关闭，应用可继承安装级设置或单独开启、关闭。对应 `shadowbot.json` 的布尔字段为 `localTerminal`，用 `settings save` 写入 `null` 可恢复继承。
+
+每次调用在当前应用目录启动一个新的非交互 PowerShell 7，使用 Windows 登录用户的环境和 PATH。确认窗口显示命令和目录。选择「允许一次」仅授权本次调用；会话内的持续授权限于同目录下完全相同的命令。停止会话或执行超过 120 秒会终止本次进程树。
+
+可在聊天中发送「用本机终端运行 `lark-cli --version`」。用 `.\switch.ps1 doctor --app <应用路径>` 查看开关、PowerShell 路径及版本。有旧版自定义终端 MCP 的应用，建议先验证内置工具，再按需禁用旧服务。
+
 ## MCP
 
 | 范围 | 配置文件 |

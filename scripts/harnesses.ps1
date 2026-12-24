@@ -9,6 +9,7 @@ function Get-HarnessRegistry([string]$Project) {
         $spec = Get-Content -LiteralPath (Join-Path $_.FullName 'harness.json') -Raw | ConvertFrom-Json
         if ($spec.id -cnotmatch '^[a-z][a-z0-9-]{0,63}$' -or $spec.id -ne $_.Name -or $spec.id -eq 'observe' -or $spec.kind -notin 'managed', 'bundled') { throw 'Invalid harness registration.' }
         if (!$spec.name -or $null -eq $spec.aliases -or $spec.capabilities.skills -isnot [bool] -or $spec.capabilities.mcp -isnot [bool]) { throw 'Invalid harness capabilities or aliases.' }
+        if ($spec.capabilities.PSObject.Properties['localTerminal'] -and $spec.capabilities.localTerminal -isnot [bool]) { throw 'Invalid localTerminal capability.' }
         foreach ($name in @($spec.id) + @($spec.aliases)) {
             if ($name -cnotmatch '^[a-z][a-z0-9-]{0,63}$' -or $names.ContainsKey($name)) { throw 'Invalid or duplicate harness name.' }
             $names[$name] = $true

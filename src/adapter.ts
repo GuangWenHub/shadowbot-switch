@@ -5,6 +5,7 @@ import type { Store } from './store.js';
 import type { Interactions } from './interactions.js';
 import type { ShadowBotContext } from './shadowbot.js';
 import type { SkillSources } from './host-skills.js';
+import type { Capabilities } from './harnesses.js';
 
 export type Prompt = NonNullable<SessionPromptAsyncData['body']>;
 /** Per-turn input that the shared layer prepares for every harness, separate from the host prompt. */
@@ -42,7 +43,7 @@ export interface HarnessRuns {
 }
 export type AdapterContext = {
   store: Store; config: HostConfig; root: string; mcp: McpConnection; context: ShadowBotContext;
-  home: string; resources: string; skillSources: SkillSources;
+  home: string; resources: string; skillSources: SkillSources; capabilities?: Capabilities;
 };
 export interface HarnessAdapter {
   id: string;

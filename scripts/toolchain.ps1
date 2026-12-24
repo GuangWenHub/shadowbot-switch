@@ -180,6 +180,8 @@ function Build-Bridge($Project, $Toolchain, [switch]$SkipTests) {
         if ($LASTEXITCODE -ne 0) { throw 'TypeScript 编译失败，原因见上方输出。' }
         & $Toolchain.go build -trimpath -o dist/opencode.exe ./launcher
         if ($LASTEXITCODE -ne 0) { throw '启动器编译失败，原因见上方输出。' }
+        # The development service uses the same relative launcher path as a packaged release.
+        Copy-Item -LiteralPath dist/opencode.exe -Destination dist/launcher.exe -Force
         if (!$SkipTests) {
             & $Toolchain.node --test 'test/*.test.mjs'
             if ($LASTEXITCODE -ne 0) { throw 'Node tests failed.' }

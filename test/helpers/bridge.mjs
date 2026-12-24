@@ -17,7 +17,7 @@ export async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-export function modelFixture({ usageFor = () => 9, beforeReply, readPathFor } = {}) {
+export function modelFixture({ usageFor = () => 9, beforeReply, readPathFor, terminalCommandFor } = {}) {
   const requests = [];
   const server = createServer(async (req, res) => {
     try {
@@ -29,9 +29,10 @@ export function modelFixture({ usageFor = () => 9, beforeReply, readPathFor } = 
       const content = JSON.stringify(user?.content);
       if (await beforeReply?.(content, res)) return;
       const readPath = readPathFor?.(content);
+      const terminalCommand = terminalCommandFor?.(content);
       const skillName = content.includes('probe-stock-skill') ? 'fixture-stock-allowed' :
         content.includes('probe-skill') ? content.match(/probe-skill ([a-z-]+)/)?.[1] ?? 'fixture-skill' : undefined;
-      const requestedTool = readPath ? 'read' : content.includes('probe-tool') ? 'studio-mcp_flow_blocks_list' :
+      const requestedTool = terminalCommand ? 'local_terminal' : readPath ? 'read' : content.includes('probe-tool') ? 'studio-mcp_flow_blocks_list' :
         content.includes('probe-write') ? 'studio-mcp_flow_edit' :
         content.includes('probe-question') ? 'question' :
         skillName ? 'skill' :
@@ -45,7 +46,7 @@ export function modelFixture({ usageFor = () => 9, beforeReply, readPathFor } = 
         choices: [{ index: 0, delta, finish_reason }],
       })}\n\n`);
       if (useTool) {
-        const args = requestedTool === 'read' ? { path: readPath } :
+        const args = requestedTool === 'local_terminal' ? { command: terminalCommand } : requestedTool === 'read' ? { path: readPath } :
           requestedTool === 'skill' ? { name: skillName } :
           requestedTool === 'question' ? { questions: [{ header: 'Choice', question: 'Continue?', options: [{ label: 'Yes', description: 'Continue' }] }] } :
           requestedTool === 'task' ? { description: 'Fixture browser task', subagent_type: 'shadowbot-explorer', prompt: 'Capture synthetic page evidence' } : {};

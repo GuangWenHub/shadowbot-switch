@@ -11,5 +11,5 @@
   },
   "adapter": "adapters/pi/index.js",
   "launch": { "executable": "node.exe", "args": ["{runtime}/service/main.js"] },
-  "capabilities": { "skills": true, "mcp": true, "thinking": true }
+  "capabilities": { "skills": true, "mcp": true, "thinking": true, "localTerminal": true }
 }

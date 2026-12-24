@@ -11,6 +11,7 @@ import { userSettings } from '../shadowbot.js';
 import type { Skill } from '../skills.js';
 import type { TextBlock, ToolDescriptor, ToolReference } from './types.js';
 import { QUESTION_TOOL, READ_TOOL, SKILL_TOOL, TASK_TOOL } from './tool-names.js';
+import { terminalName } from './local-terminal.js';
 
 function string(value: unknown) { return typeof value === 'string' ? value : ''; }
 
@@ -24,14 +25,14 @@ export function filesystemPath(root: string, input: string) {
   return realpathSync.native(resolve(root, path));
 }
 
-export type TurnToolPolicy = { policies: unknown[]; customPolicy: unknown; enabled(name: string): boolean };
+export type TurnToolPolicy = { policies: unknown[]; customPolicy: unknown; localTerminal?: boolean; enabled(name: string): boolean };
 
 export function turnToolPolicy(config: Config, agent: string, session: Session, prompt: Prompt, agentDir: string, root: string): TurnToolPolicy {
   const role = config.agent?.[agent];
   const policies = [config.permission, role?.permission, session.permission];
-  const customPolicy = userSettings(agentDir, root).mcpPermission;
+  const settings = userSettings(agentDir, root);
   const enabled = (name: string) => prompt.tools?.[name] !== false && role?.tools?.[name] !== false;
-  return { enabled, policies, customPolicy };
+  return { enabled, policies, customPolicy: settings.mcpPermission, localTerminal: settings.localTerminal };
 }
 
 export function visibleMcpTools<T extends { builtin: boolean; server: string }>(tools: Map<string, T>, agent: string,
@@ -67,6 +68,7 @@ export async function authorizeToolCall(o: {
   let target = skill?.name ?? (name === 'task' ? (subagent === 'explore' ? explorer : subagent) :
     string(input.filePath ?? input.path ?? input.command) || name);
   const descriptor = Object.hasOwn(o.descriptors, name) ? o.descriptors[name] : undefined;
+  if (name === terminalName && !custom) target = string(input.command);
   const permission = descriptor?.permission ?? name;
   let external: { path: string; directory: string; pattern: string } | undefined;
   let checkedPath: string | undefined;
@@ -87,6 +89,13 @@ export async function authorizeToolCall(o: {
     : decision(permission, target, name === 'question' || skill ? 'allow' : 'ask', ...policies);
   if (rule === 'deny') return { allow: false, reason: 'Tool denied by the workspace permission policy' };
   const reference = o.reference();
+  if (name === terminalName && !custom) {
+    if (!o.policy.localTerminal || typeof input.command !== 'string' || !input.command.trim()) return { allow: false, reason: '本机终端未启用或命令为空。' };
+    const allowed = await o.interactions.permission(o.sessionID, name, reference, signal, {
+      patterns: [`工作目录：${root}\n${input.command}`], always: [root, input.command], metadata: { cwd: root, command: input.command },
+    }, interactionSession);
+    return allowed && !signal.aborted ? { allow: true } : { allow: false, reason: '本机命令已取消。' };
+  }
   if (external) {
     const { pattern, path, directory } = external;
     const access = decision('external_directory', pattern, 'ask', ...policies);

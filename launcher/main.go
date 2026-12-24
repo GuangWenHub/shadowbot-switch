@@ -60,6 +60,9 @@ func main() {
 }
 
 func run(args []string) (int, error) {
+	if len(args) == 1 && (args[0] == "local-terminal" || args[0] == "local-terminal-probe") {
+		return localTerminal(args[0] == "local-terminal-probe")
+	}
 	executable, err := os.Executable()
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "-v") {
 		fmt.Println(versionFor(executable))

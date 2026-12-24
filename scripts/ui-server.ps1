@@ -529,6 +529,10 @@ function Invoke-UiSave($Command, $Request) {
         $text = $Request.content
     } else {
         $patch = @{ version = 1 }
+        if ($Request.ContainsKey('localTerminal')) {
+            if ($null -ne $Request.localTerminal -and $Request.localTerminal -isnot [bool]) { throw 'localTerminal 需要布尔值。' }
+            $patch.localTerminal = $Request.localTerminal
+        }
         if ($Request.ContainsKey('thinkingCommand')) {
             if ($null -ne $Request.thinkingCommand -and $Request.thinkingCommand -isnot [bool]) { throw 'thinkingCommand 需要布尔值。' }
             $patch.thinkingCommand = $Request.thinkingCommand

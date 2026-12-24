@@ -1507,7 +1507,7 @@ function settingsView() {
   const info = h('div', { class: 'editor-bar' }, h('code', null, data.path), data.error ? '配置有错' : data.exists ? '有效' : '文件不存在',
     state.base.windows && button('用记事本打开', 'btn-secondary', () => openConfig('skills'), { disabled: writeDisabled() }));
   if (data.error) return [info, problemBlock(data.error, loadSettings)];
-  const form = box.form ??= { ...permissionRows(data.file.mcpPermission), thinkingCommand: data.file.thinkingCommand };
+  const form = box.form ??= { ...permissionRows(data.file.mcpPermission), thinkingCommand: data.file.thinkingCommand, localTerminal: data.file.localTerminal };
   const dirty = () => { box.dirty = true; render(); };
   const reset = async () => { box.form = null; box.dirty = false; box.conflict = null; await loadSettings(); box.form = null; render(); };
   const setAction = (row, value) => { row.action = value; dirty(); };
@@ -1519,6 +1519,7 @@ function settingsView() {
     try {
       const expect = force ? (await run('settings.show')).data.sha256 : data.sha256;
       const body = { ...scopedBody(), expect, mcpPermission: permissionPayload(form) };
+      if (form.localTerminal !== data.file.localTerminal) body.localTerminal = form.localTerminal;
       if (!state.scope && form.thinkingCommand !== data.file.thinkingCommand) body.thinkingCommand = form.thinkingCommand;
       announce(unwrap(await api('/api/settings/save', body)).data);
       state.backups.items = null; await reset();
@@ -1542,6 +1543,9 @@ function settingsView() {
   return [info, data.warnings.map(w => problemBlock(w)), box.conflict && [problemBlock('文件已被其他程序修改。'),
     h('div', { class: 'actions' }, button('重新加载（丢弃我的修改）', 'btn-secondary', reset),
       button('仍然保存', 'btn-danger', () => save(true), { disabled: writeDisabled() || invalid.includes(true) || overflow }))],
+    segmented('local-terminal', '本机终端', [...(state.scope ? [[null, `继承（${data.inherited?.localTerminal ? '开启' : '关闭'}）`]] : []), [true, '开启'], [false, '关闭']],
+      state.scope ? form.localTerminal : form.localTerminal === true, value => { form.localTerminal = value; dirty(); }, writeDisabled() || !data.terminalSupported),
+    h('p', null, data.terminalSupported ? `当前${data.effective.localTerminal ? '开启' : '关闭'}。Pi 主会话执行本机 PowerShell 命令前会请求授权。` : '需要支持本机终端的 Pi 运行时。'),
     segmented('default-permission', '默认工具授权', [['', state.scope ? '未设置（继承）' : '未设置（询问）'], ...PERMISSIONS], form.defaultAction,
       value => { form.defaultAction = value; dirty(); }, writeDisabled()),
     data.inherited && h('span', { class: 'muted' }, '当前继承安装级：' + actionLabel(data.inherited.mcpPermission.find(r => r.pattern === '*')?.action)),

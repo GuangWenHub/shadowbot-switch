@@ -73,9 +73,9 @@ try {
         $digest = 'a' * 64
         $out = Invoke-UiApi '/api/rules/save' @{ scope='installation'; content="甲`r`n乙"; expect=$digest }
         if ($out.exitCode -ne 0 -or (Test-Path -LiteralPath $script:capturedStage) -or [Text.Encoding]::UTF8.GetString($script:capturedBytes) -cne "甲`r`n乙") { throw 'Rule staging failed.' }
-        [void](Invoke-UiApi '/api/settings/save' @{ expect='absent'; thinkingCommand=$false; unrelated=1; mcpPermission=@(@{pattern='*'; action='ask'}, @{pattern='docs_*'; action='allow'}) })
+        [void](Invoke-UiApi '/api/settings/save' @{ expect='absent'; thinkingCommand=$false; localTerminal=$true; unrelated=1; mcpPermission=@(@{pattern='*'; action='ask'}, @{pattern='docs_*'; action='allow'}) })
         $patch = [Text.Encoding]::UTF8.GetString($script:capturedBytes) | ConvertFrom-Json -AsHashtable
-        if ($patch.thinkingCommand -ne $false -or $patch.ContainsKey('unrelated') -or ($patch.mcpPermission.pattern -join ',') -cne '*,docs_*') { throw 'Settings staging changed order or fields.' }
+        if ($patch.localTerminal -ne $true -or $patch.thinkingCommand -ne $false -or $patch.ContainsKey('unrelated') -or ($patch.mcpPermission.pattern -join ',') -cne '*,docs_*') { throw 'Settings staging changed order or fields.' }
         $stage = Invoke-UiApi '/api/config/stage' @{content='{"version":1}'}
         $file = Get-UiStagePath $stage.id
         [void](Invoke-UiApi '/api/config/import' @{stage=$stage.id; replace=$false; dryRun=$true})

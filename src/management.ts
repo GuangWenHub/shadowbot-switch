@@ -8,7 +8,8 @@ import { loadSkillsFromDir } from './skills.js';
 import { HostConfig, object } from './config.js';
 import { UserError, userMessage } from './errors.js';
 import { skillSources } from './host-skills.js';
-import { atomicWrite, hostAttachment, mode, ownsAgent, readJson, installedVersion } from './installation.js';
+import { atomicWrite, hostAttachment, mode, ownsAgent, readJson, installedVersion, runtimeDirectory } from './installation.js';
+import { runLocalTerminal } from './host/local-terminal.js';
 import type { Installation } from './installation.js';
 import { customMcp, mcpInventory, mergeMcpEntry, validateCustomMcp } from './mcp-config.js';
 import { HarnessRegistry, harnessCapabilities, loadAdapter } from './harnesses.js';
@@ -368,7 +369,7 @@ async function manageOptions(home: string, install: Installation, opts: Options)
   if (command === 'settings') {
     if (action === 'show') {
       const harness = selected(), caps = harnessCapabilities(install, harness);
-      emit(showSettings(home, app, caps.thinking ?? harness.id === 'pi', !!new HostConfig().value.command?.thinking));
+      emit(showSettings(home, app, caps.thinking ?? harness.id === 'pi', !!new HostConfig().value.command?.thinking, caps.localTerminal === true));
     } else if (action === 'save') changed('已保存设置。', saveSettings(home, app, required(option('from'), '补丁文件'), option('expect')));
     else throw new UserError('settings 支持 show、save。');
     return;
@@ -653,10 +654,18 @@ async function manageOptions(home: string, install: Installation, opts: Options)
   if (command === 'doctor') {
     const checks: { check: string; status: string; detail: string }[] = [];
     const check = async (name: string, fn: () => unknown | Promise<unknown>, hint: string) => {
-      try { await fn(); checks.push({ check: name, status: '通过', detail: '' }); }
+      try { const result = await fn(); checks.push({ check: name, status: '通过', detail: typeof result === 'string' ? result : '' }); }
       catch (error) { checks.push({ check: name, status: '失败', detail: userMessage(error, hint) }); }
     };
     await check('后端选择', selected, 'backend.json 缺失或损坏。恢复有效的后端选择后重试。');
+    await check('本机终端', async () => {
+      const harness = selected();
+      if (!harnessCapabilities(install, harness).localTerminal) return '当前后端版本不支持。';
+      if (!userSettings(join(home, 'agent'), app).localTerminal) return '已关闭。';
+      const launcher = join(runtimeDirectory(home, install, harness.id), 'launcher.exe');
+      const probe = await runLocalTerminal(launcher, app ?? home, null, new AbortController().signal);
+      return '已开启。\n' + probe.content[0].text;
+    }, '终端启动失败。请检查 PowerShell 7 和 Windows 登录用户的 PATH。');
     if (appError) await check('应用范围', () => { throw appError; }, '所选应用目录无效。运行 apps clear 清除记忆。');
     await check('原程序备份', () => { if (!existsSync(join(home, 'original', 'opencode.exe'))) throw new Error(); }, '原程序备份缺失。恢复正确安装包后运行 use <harness>。');
     await check('运行时', async () => { const harness = selected(); if (process.version !== 'v24.22.3') throw new Error(); if (harness.kind === 'managed') await (await loadAdapter(home, install, harness)).verify(installedVersion(install, harness.id)); }, '运行时版本或依赖不匹配。运行 update <harness> 从当前源码重建。');

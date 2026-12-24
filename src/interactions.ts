@@ -92,7 +92,7 @@ export class Interactions {
 
 function wildcard(pattern: string, value: string) {
   const escaped = pattern.replace(/[|\\{}()[\]^$+?.]/g, '\\$&').replace(/\*/g, '.*');
-  return new RegExp(`^${escaped}$`).test(value);
+  return new RegExp(`^${escaped}$`, 's').test(value);
 }
 
 function permissionAction(value: unknown): value is PermissionAction {

@@ -129,7 +129,8 @@ export class Bridge {
           let configurationError: string | undefined;
           try { if (this.harness.capabilities.mcp) await mcp.reloadCustom(customMcp(this.agentDir, root)); }
           catch (error) { configurationError = userMessage(error); }
-          const runs = assertRunsContract(this.adapter.createRuns({ store: this.store, config: this.config, root, mcp, context: this.context, home: this.home, resources: this.installation.resources, skillSources: this.skillSources }), this.harness.id);
+          const runs = assertRunsContract(this.adapter.createRuns({ store: this.store, config: this.config, root, mcp, context: this.context,
+            home: this.home, resources: this.installation.resources, skillSources: this.skillSources, capabilities: this.harness.capabilities }), this.harness.id);
           const local: Workspace = { mcp, runs, revision, queue: Promise.resolve(), configurationError };
           this.publish(root, local);
           local.heartbeat = setInterval(() => this.publish(root, local), 2000);

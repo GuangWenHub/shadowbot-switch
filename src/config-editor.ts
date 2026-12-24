@@ -94,10 +94,10 @@ function parseSettings(path: string, data: Buffer | null) {
     throw new UserError(`${path} 格式有误，请先用记事本修复。\n${reason}`, 'invalid');
   }
 }
-export function showSettings(home: string, app: string | undefined, supported: boolean, hostOverride: boolean) {
+export function showSettings(home: string, app: string | undefined, supported: boolean, hostOverride: boolean, terminalSupported = false) {
   const agent = join(home, 'agent'), path = join(app ? appConfigDirectory(app) : agent, 'shadowbot.json');
   const base = { scope: app ? 'application' : 'installation', path, exists: existsSync(path),
-    thinking: { supported, hostOverride, menuEnabled: false } };
+    terminalSupported, thinking: { supported, hostOverride, menuEnabled: false } };
   let sha256: string | null = base.exists ? null : 'absent';
   try {
     writable(app ?? home, path);
@@ -106,15 +106,16 @@ export function showSettings(home: string, app: string | undefined, supported: b
     const value: UserSettings = parseSettings(path, bytes);
     const installation = app ? settingsFromFiles([join(agent, 'shadowbot.json')]) : value;
     const localFiles = appConfigFiles(app, 'shadowbot.json');
-    const local = app ? mergeUserSettings(settingsFromFiles(localFiles.slice(0, -1)), value) : {};
+    const local = app ? mergeUserSettings(settingsFromFiles(localFiles.slice(0, -1), {}, true), value) : {};
     const effective = mergeUserSettings(installation, local);
     const enabled = installation.thinkingCommand !== false;
     return { ...base, sha256, error: null, thinking: { supported, hostOverride, menuEnabled: enabled && supported && !hostOverride },
       applicationPatterns: Object.keys(local.mcpPermission ?? {}),
-      file: { mcpPermission: permissionList(value), thinkingCommand: value.thinkingCommand ?? null,
-        otherKeys: Object.keys(value).filter(k => k !== 'thinkingCommand' && k !== 'mcpPermission') },
-      inherited: app ? { mcpPermission: permissionList(installation), thinkingCommand: installation.thinkingCommand ?? null } : null,
-      effective: { mcpPermission: permissionList(effective), thinkingCommand: enabled }, warnings: appThinkingWarnings(app) };
+      file: { mcpPermission: permissionList(value), thinkingCommand: value.thinkingCommand ?? null, localTerminal: value.localTerminal ?? null,
+        otherKeys: Object.keys(value).filter(k => !['thinkingCommand', 'mcpPermission', 'localTerminal'].includes(k)) },
+      inherited: app ? { mcpPermission: permissionList(installation), thinkingCommand: installation.thinkingCommand ?? null,
+        localTerminal: installation.localTerminal === true } : null,
+      effective: { mcpPermission: permissionList(effective), thinkingCommand: enabled, localTerminal: effective.localTerminal === true }, warnings: appThinkingWarnings(app) };
   } catch (error) { return { ...base, sha256, file: null, inherited: null, effective: null, error: (error as Error).message, warnings: [] }; }
 }
 
@@ -125,8 +126,13 @@ export function saveSettings(home: string, app: string | undefined, from: string
   checkExpected(previous ? digest(previous) : 'absent', expect);
   let patch: unknown;
   try { patch = readJson(from); } catch (error) { throw new UserError((error as Error).message, 'invalid'); }
-  if (!object(patch) || patch.version !== 1 || Object.keys(patch).some(k => !['version','mcpPermission','thinkingCommand'].includes(k))) throw new UserError('设置补丁格式无效。', 'invalid');
+  if (!object(patch) || patch.version !== 1 || Object.keys(patch).some(k => !['version','mcpPermission','thinkingCommand','localTerminal'].includes(k))) throw new UserError('设置补丁格式无效。', 'invalid');
   const next: UserSettings = { ...current };
+  if (Object.hasOwn(patch, 'localTerminal')) {
+    if (patch.localTerminal === null) delete next.localTerminal;
+    else if (typeof patch.localTerminal === 'boolean') next.localTerminal = patch.localTerminal;
+    else throw new UserError('localTerminal 必须是布尔值或 null。', 'invalid');
+  }
   if (Object.hasOwn(patch, 'mcpPermission')) {
     const rows = patch.mcpPermission;
     if (!Array.isArray(rows) || rows.length > 200) throw new UserError('授权规则最多 200 条。', 'invalid');

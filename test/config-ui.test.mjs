@@ -89,16 +89,26 @@ test('settings preserve unknown fields, effective order, menu state and broken f
     assert.equal(save({ mcpPermission: invalid }, b.sha256, fail).code, 'invalid');
   }
   const local = join(app, '.shadowbot-switch', 'shadowbot.json');
+  write(join(app, '.pi', 'shadowbot.json'), { localTerminal: true });
   assert.equal(save({ thinkingCommand: true }, 'absent', fail, ['--app', app]).code, 'invalid');
   write(local, { thinkingCommand: true, mcpPermission: { 'docs_*': 'deny', 'app_*': 'allow' } });
   const shown = ok('settings', 'show', '--app', app);
+  assert.equal(shown.effective.localTerminal, false);
+  assert.equal(shown.inherited.localTerminal, false);
   assert.equal(shown.effective.thinkingCommand, false);
   assert.deepEqual(shown.effective.mcpPermission, [rules[0], { pattern: 'docs_*', action: 'deny' }, { pattern: 'app_*', action: 'allow' }]);
   assert.match(shown.warnings.join(''), /只在安装级/);
   assert.match(fail('config', 'check', '--app', app).data.warnings.join(''), /只在安装级/);
-  save({ thinkingCommand: null, mcpPermission: [] }, b.sha256);
+  save({ thinkingCommand: null, mcpPermission: [], localTerminal: true }, b.sha256);
+  const appSettings = () => ok('settings', 'show', '--app', app);
+  assert.equal(appSettings().inherited.localTerminal, true);
+  assert.equal(appSettings().effective.localTerminal, true);
+  const override = save({ localTerminal: false }, shown.sha256, ok, ['--app', app]);
+  assert.equal(appSettings().effective.localTerminal, false);
+  save({ localTerminal: null }, override.sha256, ok, ['--app', app]);
+  assert.equal(appSettings().effective.localTerminal, true);
   assert.ok(fs.existsSync(menu)); assert.equal(show().file.thinkingCommand, null);
-  for (const raw of ['[1]', '{', '{"thinkingCommand":"no"}']) {
+  for (const raw of ['[1]', '{', '{"thinkingCommand":"no"}', '{"localTerminal":"no"}']) {
     write(file, raw); assert.ok(show().error);
     assert.equal(save({}, hash(raw), fail).code, 'invalid'); assert.equal(fs.readFileSync(file, 'utf8'), raw);
   }
