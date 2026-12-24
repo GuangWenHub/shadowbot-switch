@@ -193,6 +193,7 @@ function Build-Bridge($Project, $Toolchain, [switch]$SkipTests) {
             & ./test/toolchain.test.ps1
             & ./test/upstream.test.ps1
             & ./test/uninstall.test.ps1
+            & ./test/processes.test.ps1
             & ./test/ui.test.ps1
         }
     } finally {

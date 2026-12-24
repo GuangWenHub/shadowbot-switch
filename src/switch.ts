@@ -14,14 +14,21 @@ type StagedSnapshot = { id: string; database: string; pointers: Pointers };
 const pointerPattern = /^[^/]+\/apps\/[^/]+\/(?:copilot\/agent|xbot_extensions\/[^/]+\/\.dev\/agent)\/sessions\/current-session\.json$/i;
 const snapshotID = /^[a-f0-9-]{36}$/;
 
+// Installed runtimes do not ship scripts/processes.ps1. Keep the final check
+// consistent with Get-SwitchProcesses, including the shared X64 browser bridge.
+export const hostProcessCountCommand = String.raw`
+  $browserBridge = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ShadowBot\support_X64\Chrome\ShadowBot.ChromeBridge.exe'
+  @(Get-Process -Name 'ShadowBot*', 'opencode' -ErrorAction SilentlyContinue | Where-Object {
+    try {
+      $_.ProcessName -ne 'shadowbot-pi' -and (
+        $_.ProcessName -ne 'ShadowBot.ChromeBridge' -or !$_.Path -or [IO.Path]::GetFullPath($_.Path) -ne $browserBridge
+      )
+    } catch { $true }
+  }).Count`;
+
 export function assertHostStopped() {
   const powershell = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const command = `
-    $browserBridge = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ShadowBot/support_X64/Chrome/ShadowBot.ChromeBridge.exe'
-    @(Get-Process -Name 'ShadowBot*', 'opencode' -ErrorAction SilentlyContinue | Where-Object {
-      $_.ProcessName -ne 'shadowbot-pi' -and ($_.ProcessName -ne 'ShadowBot.ChromeBridge' -or $_.Path -ne $browserBridge)
-    }).Count`;
-  const count = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', windowsHide: true }).trim();
+  const count = execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', hostProcessCountCommand], { encoding: 'utf8', windowsHide: true }).trim();
   if (count !== '0') throw new Error('Exit ShadowBot and all OpenCode processes before switching');
 }
 

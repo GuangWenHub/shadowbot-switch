@@ -8,10 +8,46 @@ import { DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Store } from '../dist/service/store.js';
-import { switchBackend, verifySchema } from '../dist/service/switch.js';
+import { hostProcessCountCommand, switchBackend, verifySchema } from '../dist/service/switch.js';
 
 const schema = readFileSync('contract/schema.sql', 'utf8');
 const insert = "INSERT INTO project (id, worktree, time_created, time_updated, sandboxes) VALUES (?, '.', 1, 1, '[]')";
+
+test('the UI wait and backend agree on Windows process blockers', { skip: process.platform !== 'win32' }, () => {
+  const script = String.raw`
+    $ErrorActionPreference = 'Stop'
+    . ([scriptblock]::Create([IO.File]::ReadAllText((Resolve-Path 'scripts/processes.ps1').Path)))
+    function Get-Process([string[]]$Name) {
+      foreach ($pattern in $Name) {
+        if ($fixture.ProcessName -like $pattern) { return $fixture }
+      }
+    }
+    $local = [Environment]::GetFolderPath('LocalApplicationData')
+    $bridge = "$local\ShadowBot\support_X64\Chrome\ShadowBot.ChromeBridge.exe"
+    $cases = @(
+      @{ ProcessName='ShadowBot.ChromeBridge'; Path=$bridge; Expected=0 }
+      @{ ProcessName='ShadowBot.ChromeBridge'; Path=$bridge.Replace('\','/'); Expected=0 }
+      @{ ProcessName='ShadowBot.ChromeBridge'; Path=$bridge.Replace('X64','X86'); Expected=1 }
+      @{ ProcessName='ShadowBot.ChromeBridge'; Path=$null; Expected=1 }
+      @{ ProcessName='ShadowBot.ChromeBridge'; Path=([string][char]0); Expected=1 }
+      @{ ProcessName='ShadowBot.Shell'; Path=$null; Expected=1 }
+      @{ ProcessName='shadowbot-pi'; Path=$null; Expected=0 }
+      @{ ProcessName='opencode'; Path='C:\Other\opencode.exe'; Expected=1 }
+      @{ ProcessName='python'; Path='C:\Other\python.exe'; Expected=0 }
+    )
+    foreach ($fixture in $cases) {
+      $waiting = @(Get-SwitchProcesses).Count
+      $backend = & { ${hostProcessCountCommand} }
+      if ($waiting -ne $fixture.Expected -or $backend -ne $fixture.Expected) {
+        throw "Unexpected blocker count for $($fixture.ProcessName) $($fixture.Path): wait=$waiting backend=$backend"
+      }
+    }
+  `;
+  for (const shell of ['powershell.exe', 'pwsh.exe']) {
+    const result = spawnSync(shell, ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 0, `${shell}: ${result.error ?? result.stderr}`);
+  }
+});
 
 test('backend snapshots preserve WAL, isolate pointers, and recover an interrupted switch', { timeout: 20_000 }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'shadowbot-pi-switch-'));

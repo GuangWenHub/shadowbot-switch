@@ -1,7 +1,6 @@
 # Local web UI for ShadowBot Switch. ui.ps1 starts the server; tests dot-source this file.
 # The page only reaches whitelisted management commands, always with explicit arguments.
-. (Join-Path $PSScriptRoot 'harnesses.ps1')
-. (Join-Path $PSScriptRoot 'discovery.ps1')
+. (Join-Path $PSScriptRoot 'activation.ps1')
 . (Join-Path $PSScriptRoot 'processes.ps1')
 . (Join-Path $PSScriptRoot 'runtime.ps1')
 . (Join-Path $PSScriptRoot 'toolchain.ps1')
@@ -344,8 +343,9 @@ function Get-UiState($Request) {
             skills = [bool]$spec.capabilities.skills; mcp = [bool]$spec.capabilities.mcp
         }
     })
-    $directory = $null
-    if ($installation -and $installation.agentPath) { $directory = Split-Path (Split-Path ([string]$installation.agentPath)) }
+    $job = $script:Ui.Job
+    if ($job -and !$job.Done -and $job.Directory) { $directory = $job.Directory }
+    elseif ($installation -and $installation.agentPath) { $directory = Split-Path (Split-Path ([string]$installation.agentPath)) }
     elseif ($Request -and $Request.shadowbotDir) { $directory = Assert-UiPath $Request.shadowbotDir }
     else {
         if (!$script:Ui.Detected) {
@@ -364,7 +364,6 @@ function Get-UiState($Request) {
     if (Test-Path -LiteralPath $preferences -PathType Leaf) {
         try { $preference = (Get-Content -LiteralPath $preferences -Raw | ConvertFrom-Json).app } catch { }
     }
-    $job = $script:Ui.Job
     [ordered]@{
         windows = $IsWindows
         installed = $installed
@@ -395,10 +394,11 @@ function Start-UiJob($Request) {
     catch { Close-SwitchWaitControl $waitControl; throw }
     $process.StandardInput.Close()
     $script:Ui.Upstream = $null
+    $script:Ui.ExitPreview = $null
     $script:Ui.JobCount++
     $script:Ui.Job = @{
         LocalOnly = [bool]$Request.localOnly; Id = $script:Ui.JobCount; Cmd = [string]$Request.cmd; Harness = [string]$Request.harness
-        Directory = $Request.shadowbotDir ?? $script:Ui.DisplayedDirectory
+        Directory = if ($Request.cmd -ne 'repair' -and $Request.shadowbotDir) { Assert-UiPath $Request.shadowbotDir } else { $script:Ui.DisplayedDirectory }
         Process = $process; WaitControl = $waitControl; Lines = [Collections.Generic.List[string]]::new()
         Out = $process.StandardOutput.ReadLineAsync(); Err = $process.StandardError.ReadLineAsync()
         Done = $false; ExitCode = $null; Stopped = $false; Started = [DateTime]::UtcNow; ExitedAt = $null
@@ -450,9 +450,69 @@ function Get-UiJobProgress($Request) {
         lines = @($job.Lines.GetRange($since, $job.Lines.Count - $since))
         cursor = $job.Lines.Count
         done = $job.Done; exitCode = $job.ExitCode; stopped = $job.Stopped
-        waiting = !$job.Done -and $job.WaitControl.Waiting.WaitOne(0)
+        waiting = !$job.Done -and $job.WaitControl.Waiting.WaitOne(0) -and !$job.WaitControl.Cancel.WaitOne(0)
         elapsed = [int]([DateTime]::UtcNow - $job.Started).TotalSeconds
     }
+}
+
+# Keep process objects and their identity on the server. A confirmation can
+# only cover the processes shown in the most recent preview in this console.
+function Invoke-UiShadowBotExit($Request, [switch]$Confirm) {
+    if ($Confirm -and ($Request.confirmed -isnot [bool] -or !$Request.confirmed)) { throw '请先确认强制退出风险。' }
+    $job = $script:Ui.Job
+    $active = $job -and !$job.Done
+    $jobId = if ($active) { $job.Id }
+    if (!$Request.ContainsKey('jobId') -or ($active -and $Request.jobId -isnot [int] -and $Request.jobId -isnot [long]) -or
+        $jobId -ne $Request.jobId) { throw '任务已变化，请重新确认。' }
+    $selected = if ($active) { $job.Directory } else { $script:Ui.DisplayedDirectory }
+    $directory = Resolve-ShadowBotDirectories @($selected)
+    if (!(Test-ShadowBotPathEqual $directory (Assert-UiPath $Request.directory))) { throw '影刀安装目录未确认，请核对 Harness 页面显示的安装目录。' }
+    # Normal discovery can fall back to an older version. That is not proof
+    # that the older processes belong to this instance.
+    $resolved = Resolve-ShadowBotAgent $directory -WarningAction SilentlyContinue
+    $agent = $resolved.agentPath
+    if (!$resolved.hostVersion -or (Split-Path -Leaf (Split-Path $agent)) -ne "shadowbot-$($resolved.hostVersion)") {
+        throw '影刀版本与程序目录不一致，请核对安装目录或手动退出。'
+    }
+    $preview = $script:Ui.ExitPreview
+    if ($Confirm) {
+        if (!$preview -or !(Test-UiToken $preview.token $Request.token) -or $preview.jobId -ne $jobId -or
+            $preview.agent -ne $agent -or $preview.timer.Elapsed.TotalSeconds -ge 60) { throw '确认已失效，请重新确认。' }
+        $script:Ui.ExitPreview = $null
+    }
+    $runExit = {
+        $plan = Get-ShadowBotExitPlan $directory $agent
+        try {
+            $identities = @(foreach ($target in $plan.targets) { "$($target.id)|$($target.started)|$($target.path)" })
+            if ($Confirm) {
+                foreach ($identity in $identities) {
+                    if ($identity -notin $preview.targets) { throw '影刀进程已变化，请重新确认。' }
+                }
+                return Stop-ShadowBotForSwitch $plan
+            }
+            $token = New-UiToken
+            $script:Ui.ExitPreview = @{
+                token = $token; jobId = $jobId; agent = $agent
+                targets = $identities; timer = [Diagnostics.Stopwatch]::StartNew()
+            }
+            @{
+                token = $token; manual = $plan.manual
+                targets = @(foreach ($target in $plan.targets) { @{ id = $target.id; name = $target.name } })
+            }
+        } finally { Close-ShadowBotExitPlan $plan }
+    }
+    if (!$active) {
+        # An idle console has no child holding these locks. Take both in the
+        # same order as install.ps1, including when another project owns the host.
+        return Invoke-InstallationLock $script:Ui.Project { Invoke-InstallationLock $agent $runExit }
+    }
+    Enter-SwitchWaitGate $job.WaitControl
+    try {
+        if ($job.Process.HasExited -or !$job.WaitControl.Waiting.WaitOne(0) -or $job.WaitControl.Cancel.WaitOne(0)) {
+            throw '当前任务没有在等待影刀退出。'
+        }
+        & $runExit
+    } finally { $job.WaitControl.Gate.ReleaseMutex() }
 }
 
 function Select-UiFolder([ValidateSet('skill','app')]$Purpose = 'skill') {
@@ -590,20 +650,8 @@ function Invoke-UiApi([string]$Path, $Request) {
         }
         '/api/ping' { return @{ ok = $true } }
         '/api/updates/check' { return Invoke-UiUpdateCheck $Request }
-        '/api/shadowbot/force-exit' {
-            if ($Request.confirmed -isnot [bool] -or !$Request.confirmed) { throw '请先确认强制退出风险。' }
-            $job = $script:Ui.Job
-            $active = $job -and !$job.Done
-            $selected = if ($active) { $job.Directory } else { $script:Ui.DisplayedDirectory }
-            $directory = Resolve-ShadowBotDirectories @($selected)
-            if (!(Test-ShadowBotPathEqual $directory (Assert-UiPath $Request.directory))) { throw '影刀安装目录未确认，请核对 Harness 页面显示的安装目录。' }
-            if (!$active) { return Stop-ShadowBotForSwitch $directory }
-            Enter-SwitchWaitGate $job.WaitControl
-            try {
-                if ($job.Process.HasExited -or !$job.WaitControl.Waiting.WaitOne(0)) { throw '当前任务没有在等待影刀退出。' }
-                return Stop-ShadowBotForSwitch $directory
-            } finally { $job.WaitControl.Gate.ReleaseMutex() }
-        }
+        '/api/shadowbot/exit-plan' { return Invoke-UiShadowBotExit $Request }
+        '/api/shadowbot/force-exit' { return Invoke-UiShadowBotExit $Request -Confirm }
         '/api/state' { return Get-UiState $Request }
         '/api/run' { return Invoke-UiControl (ConvertTo-UiCommand $Request) }
         '/api/jobs/start' { return @{ id = Start-UiJob $Request } }

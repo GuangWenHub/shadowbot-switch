@@ -74,6 +74,7 @@ const state = {
   mcp: { rows: null, runtime: [], tests: {}, error: null, loading: false, ticket: 0 },
   doctor: { rows: null, error: null, loading: false, ticket: 0 },
   job: null,
+  exitPlan: null,
   confirm: null,
   focusNext: null,
   busy: new Set(),
@@ -561,6 +562,7 @@ function stopJob() {
   withBusy('stop', async () => {
     try {
       const result = await api('/api/jobs/stop', { id: job.id });
+      job.cancelRequested = result.accepted;
       if (!result.accepted) toast('等待已结束，当前任务会继续执行。');
       await pollJob();
     } catch (error) { toast(error.message, 'error'); }
@@ -738,6 +740,9 @@ function taskSection() {
     steps.push(h('li', { class: `step is-${status}`, 'aria-current': status === 'current' ? 'step' : null }, icon(marks[0], 16, marks[1], marks[2]), h('span', null, step.label)));
   });
   const last = [...job.lines].reverse().find(line => line.trim());
+  const showExit = running && job.waiting && canForceExit();
+  const lines = job.lines.slice(-400);
+  if (showExit) lines.push('可在 Harness → 影刀标题右侧点击「强制退出影刀」。');
   const statusText = job.stopped ? '已停止' : failed ? '没有完成' : '已完成';
   const caret = icon('caret');
   if (!job.collapsed) caret.classList.add('flip');
@@ -754,10 +759,16 @@ function taskSection() {
       running && job.waiting ? h('div', { class: 'notice', role: 'status' },
         icon('warning', 20, null, 'warn'),
         h('span', { class: 'strong' }, '请妥善保存工作后结束下列影刀相关进程。'),
+        showExit && h('a', { href: '#shadowbot-force-exit', onclick: event => {
+          event.preventDefault();
+          const control = document.getElementById('shadowbot-force-exit');
+          control.scrollIntoView({ block: 'center' });
+          control.focus({ preventScroll: true });
+        } }, '定位到「强制退出影刀」'),
         h('span', { class: 'muted push' }, '剩余 ', h('span', { 'data-clock': 'remaining' }, clock(job.waitSeconds - (Date.now() - job.waitStartedAt) / 1000)))) : null,
       failed ? problemBlock(job.stopped ? '已停止等待，没有切换。' : (last || '任务没有完成，原因见下方日志。').trim().replace(/^ShadowBot Switch：/, '')) : null,
       job.pollError ? problemBlock(job.pollError) : null,
-      h('pre', { class: 'log', id: 'job-log', tabindex: '0', 'aria-label': '任务日志' }, job.lines.slice(-400).join('\n') || '正在启动…'),
+      h('pre', { class: 'log', id: 'job-log', tabindex: '0', 'aria-label': '任务日志' }, lines.join('\n') || '正在启动…'),
     ]);
 }
 
@@ -783,27 +794,74 @@ function shadowbotSection() {
     h('div', { class: 'task-head' },
       h('h2', { id: 'host-title' }, '影刀'),
       button(isBusy('force-exit') ? '正在退出…' : '强制退出影刀', 'btn-secondary push', confirmShadowBotExit,
-        { disabled: !info.directory || isBusy('force-exit') || (jobRunning() && !state.job.waiting) })),
+        { id: 'shadowbot-force-exit', disabled: !canForceExit() })),
     h('div', null,
       h('div', { class: 'fact' }, h('span', { class: 'fact-label' }, '安装目录'), directory),
       h('div', { class: 'fact' }, h('span', { class: 'fact-label' }, '版本'), version)));
 }
 
-function confirmShadowBotExit() {
-  const directory = state.base.shadowbot.directory;
-  const dialog = openDialog('强制退出影刀？', 'force-exit-title',
-    h('p', null, '正在运行的影刀流程会中断，未保存的编辑和对话可能丢失。'),
-    h('div', { class: 'dialog-foot' }, button('取消', 'btn-secondary', () => dialog.close()),
-      h('button', { type: 'submit', class: 'btn btn-danger' }, '确认强制退出')),
-    () => {
-      dialog.close();
-      withBusy('force-exit', async () => {
+function exitContextValid() {
+  const host = state.base?.shadowbot;
+  const job = state.job;
+  return Boolean(host?.directory && host.version && !state.editingDir && !isBusy('stop') &&
+    (!jobRunning() || (job.waiting && !job.cancelRequested && !job.pollError)));
+}
+
+function canForceExit() {
+  return exitContextValid() && !state.exitPlan && !isBusy('force-exit');
+}
+
+function currentExitPlan(plan) {
+  return plan === state.exitPlan && state.page === 'harness' && exitContextValid() &&
+    plan.directory === state.base.shadowbot.directory && plan.jobId === (jobRunning() ? state.job.id : null) &&
+    Date.now() < plan.expiresAt;
+}
+
+function dismissExitPlan(plan, message) {
+  if (state.exitPlan !== plan) return;
+  state.exitPlan = null;
+  clearTimeout(plan.timer);
+  plan.dialog?.close();
+  if (message) toast(message, 'error');
+  render();
+}
+
+function exitProcessList(label, processes) {
+  return h('div', { class: 'form-row' }, h('p', { class: 'strong' }, label),
+    h('ul', { class: 'exit-processes' }, processes.map(item =>
+      h('li', null, h('span', null, item.name), h('span', { class: 'muted' }, `PID ${item.id}`)))));
+}
+
+async function confirmShadowBotExit() {
+  if (!canForceExit()) return;
+  const context = { directory: state.base.shadowbot.directory, jobId: jobRunning() ? state.job.id : null };
+  const plan = { ...context, expiresAt: Date.now() + 60000 };
+  state.exitPlan = plan;
+  plan.timer = setTimeout(() => dismissExitPlan(plan, '进程清单已过期，请重新检查。'), 60000);
+  render();
+  try {
+    const { token, targets, manual } = await api('/api/shadowbot/exit-plan', context);
+    if (!currentExitPlan(plan)) return dismissExitPlan(plan, '退出条件已变化，请重新检查。');
+    const canSubmit = targets.length > 0;
+    const content = h('div', { class: 'form' },
+      canSubmit ? h('p', null, '正在运行的影刀流程会中断，未保存的编辑和对话可能丢失。') : h('p', null, '没有可强制退出的影刀进程。'),
+      canSubmit && exitProcessList('将强制结束', targets),
+      manual.length > 0 && exitProcessList('需要手动处理', manual));
+    const footer = h('div', { class: 'dialog-foot' },
+      button(canSubmit ? '取消' : '关闭', 'btn-secondary', () => dismissExitPlan(plan), { autofocus: true }),
+      canSubmit && h('button', { type: 'submit', class: 'btn btn-danger' }, '确认强制退出'));
+    plan.dialog = openDialog(canSubmit ? '强制退出影刀？' : '影刀进程检查', 'force-exit-title', content, footer, () => {
+      if (!canSubmit || !plan.dialog.open || !currentExitPlan(plan)) return dismissExitPlan(plan);
+      dismissExitPlan(plan);
+      return withBusy('force-exit', async () => {
         try {
-          const result = await api('/api/shadowbot/force-exit', { confirmed: true, directory });
+          const result = await api('/api/shadowbot/force-exit', { ...context, token, confirmed: true });
           toast(result.message);
         } catch (error) { toast(error.message, 'error'); }
       });
     });
+    plan.dialog.addEventListener('close', () => dismissExitPlan(plan));
+  } catch (error) { dismissExitPlan(plan, error.message); }
 }
 
 function confirmUninstall() {
@@ -1255,6 +1313,7 @@ function render() {
   if (queued) return;
   queued = true;
   queueMicrotask(() => {
+    if (state.exitPlan && !currentExitPlan(state.exitPlan)) dismissExitPlan(state.exitPlan, '退出条件已变化，请重新检查。');
     queued = false;
     const root = document.getElementById('app');
     const saved = captureView();

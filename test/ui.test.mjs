@@ -164,6 +164,94 @@ test('only versions below the minimum trigger the host version warning', () => {
 });
 
 const extract = name => new RegExp('(?:async )?function ' + name + '\\([^)]*\\) \\{[\\s\\S]+?\\n}').exec(script)[0];
+
+function exitFixture() {
+  const calls = [];
+  const host = { directory: 'D:\\ShadowBot', version: '6.4.14' };
+  const state = { page: 'harness', base: { installed: true, shadowbot: host }, busy: new Set(),
+    job: { id: 3, waiting: true, lines: [], steps: [] } };
+  const context = vm.createContext({
+    state, jobRunning: () => Boolean(state.job && !state.job.done), isBusy: key => state.busy.has(key),
+    icon: () => ({ classList: { add() {} } }), clock() {}, stopJob() {}, belowMinimum: () => false,
+    h: (tag, props, ...children) => ({ tag, props, children: children.flat(Infinity).filter(Boolean) }),
+    document: { getElementById: () => ({ replaceChildren() {}, setAttribute() {} }) },
+    sidebar() {}, mainView() {}, captureView() {}, restoreView() {}, queueMicrotask: fn => fn(),
+    setTimeout: fn => { context.expire = fn; }, clearTimeout() {}, toast() {},
+    openDialog: (title, id, body, footer, submit) => {
+      context.dialog = { body, footer, submit, open: true, close() { this.open = false; }, addEventListener() {} };
+      return context.dialog;
+    },
+    api: async (path, body) => {
+      calls.push([path, JSON.parse(JSON.stringify(body))]);
+      return path.endsWith('/exit-plan') ? context.plan : { message: 'ok' };
+    },
+    plan: { token: 'ticket', targets: [{ name: 'ShadowBot.Shell', id: 55 }], manual: [{ name: 'opencode', id: 66 }] },
+  });
+  vm.runInContext('let queued = false;\n' + ['button', 'taskSection', 'shadowbotSection', 'exitContextValid', 'canForceExit',
+    'currentExitPlan', 'dismissExitPlan', 'exitProcessList', 'confirmShadowBotExit', 'withBusy', 'render'].map(extract).join('\n'), context);
+  return { context, calls, state, host };
+}
+
+test('force-exit is offered only for valid installations and idle or waiting jobs', () => {
+  const { context, state, host } = exitFixture();
+  const control = () => context.shadowbotSection().children[0].children[1];
+  assert.equal(control().props.id, 'shadowbot-force-exit');
+  assert.equal(control().props.disabled, false);
+  assert.match(JSON.stringify(context.taskSection()), /请妥善保存工作后结束下列影刀相关进程。.*#shadowbot-force-exit/);
+  assert.match(JSON.stringify(context.taskSection()), /Harness → 影刀标题右侧/);
+  host.version = null;
+  assert.ok(control().props.disabled);
+  assert.doesNotMatch(JSON.stringify(context.taskSection()), /#shadowbot-force-exit|强制退出影刀/);
+  host.version = '6.4.14';
+  state.job.waiting = false;
+  assert.ok(control().props.disabled);
+  state.job = null;
+  assert.equal(control().props.disabled, false);
+  host.directory = '';
+  assert.ok(control().props.disabled);
+});
+
+test('force-exit previews both groups and sends the confirmed token only once', async () => {
+  const { context, calls, host } = exitFixture();
+  await context.confirmShadowBotExit();
+  const request = { directory: host.directory, jobId: 3 };
+  assert.deepEqual(calls, [['/api/shadowbot/exit-plan', request]]);
+  assert.equal(context.dialog.footer.children[0].props.autofocus, true);
+  assert.equal(context.dialog.footer.children[0].props.type, 'button');
+  assert.match(JSON.stringify(context.dialog.body), /正在运行的影刀流程会中断，未保存的编辑和对话可能丢失。.*ShadowBot.Shell.*PID 55.*opencode.*PID 66/);
+  await context.dialog.submit();
+  await context.dialog.submit();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1], ['/api/shadowbot/force-exit', { ...request, token: 'ticket', confirmed: true }]);
+});
+
+test('force-exit rejects stale previews, late responses, cancellations and empty plans', async () => {
+  for (const change of [
+    ctx => { ctx.state.job.done = true; }, ctx => { ctx.state.job.id++; }, ctx => { ctx.state.job.waiting = false; },
+    ctx => { ctx.state.base.shadowbot.directory = 'D:\\Other'; }, ctx => ctx.expire(),
+    ctx => ctx.dialog.footer.children[0].props.onclick(),
+  ]) {
+    const { context, calls } = exitFixture();
+    await context.confirmShadowBotExit();
+    change(context);
+    context.render();
+    assert.equal(context.dialog.open, false);
+    await context.dialog.submit();
+    assert.equal(calls.length, 1);
+  }
+  const { context, calls, state } = exitFixture();
+  const pending = context.confirmShadowBotExit();
+  state.job = null;
+  await pending;
+  assert.equal(context.dialog, undefined);
+  context.plan.targets = [];
+  await context.confirmShadowBotExit();
+  assert.equal(calls.at(-1)[1].jobId, null);
+  assert.doesNotMatch(JSON.stringify(context.dialog.footer), /确认强制退出/);
+  await context.dialog.submit();
+  assert.equal(calls.length, 2);
+});
+
 test('rule editor measures normalized UTF-8 bytes, thresholds and CRLF without rendering on input', () => {
   const context = vm.createContext({ TextEncoder });
   vm.runInContext(['normalizeEol', 'ruleBytes', 'ruleStatus'].map(extract).join('\n'), context);

@@ -178,32 +178,75 @@ try {
     Assert-Throws { Get-UiState @{ shadowbotDir = 'ShadowBot' } } '完整路径' 'A relative ShadowBot directory must be refused.'
     $shadowbotHome = Join-Path $root 'ShadowBot'
     New-Item -ItemType Directory -Path $shadowbotHome | Out-Null
-    New-Item -ItemType File -Path (Join-Path $shadowbotHome 'ShadowBot.exe') | Out-Null
-    & {
-        function Stop-ShadowBotForSwitch($Directory) { @{ directory=$Directory } }
-        $view = Get-UiState @{shadowbotDir=$shadowbotHome}
-        $request = @{confirmed=$true; directory=$view.shadowbot.directory}
-        if ((Invoke-UiApi '/api/shadowbot/force-exit' $request).directory -ne $shadowbotHome) { throw 'Manual installation was rejected.' }
-        Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' @{confirmed=$true; directory=$root} } '未确认' 'Accepted a different installation.'
-        Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' @{confirmed=$false; directory=$shadowbotHome} } '确认' 'Accepted an unconfirmed exit.'
+    # Use a versioned file as a host fixture. It is never executed.
+    $hostFile = Join-Path $shadowbotHome 'ShadowBot.exe'
+    Copy-Item -LiteralPath (Join-Path $env:SystemRoot 'System32/cmd.exe') -Destination $hostFile
+    $oldDir = Join-Path $shadowbotHome 'shadowbot-6.3.39'
+    New-Item -ItemType Directory -Path $oldDir | Out-Null
+    New-Item -ItemType File -Path (Join-Path $oldDir 'opencode.exe') | Out-Null
+    $null = Get-UiState @{shadowbotDir=$shadowbotHome}
+    Assert-Throws { Invoke-UiApi '/api/shadowbot/exit-plan' @{directory=$shadowbotHome; jobId=$null} } '版本与程序目录不一致' 'Accepted fallback to an older release.'
+    $versionDir = Join-Path $shadowbotHome "shadowbot-$(Get-UiShadowBotVersion $shadowbotHome)"
+    New-Item -ItemType Directory -Path $versionDir | Out-Null
+    $agentPath = Join-Path $versionDir 'opencode.exe'
+    New-Item -ItemType File -Path $agentPath | Out-Null
+    $fixture = [pscustomobject]@{
+        Id = 123; ProcessName = 'opencode'; Path = $agentPath
+        SessionId = [Diagnostics.Process]::GetCurrentProcess().SessionId
+        StartTime = [datetime]::UtcNow; HasExited = $false; Calls = 0
     }
-    & {
-        $support = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ShadowBot'
-        $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
-        $unreadable = [pscustomobject]@{SessionId=$session; ProcessName='ShadowBot.Inaccessible'}
-        $unreadable | Add-Member ScriptProperty Path { throw 'Access denied' }
-        function Get-Process {
-            $unreadable
-            foreach ($arch in 'X64','X86') {
-                [pscustomobject]@{SessionId=$session; ProcessName='ShadowBot.ChromeBridge'; Path="$support/support_$arch/Chrome/ShadowBot.ChromeBridge.exe"}
-            }
-            [pscustomobject]@{SessionId=$session+1; ProcessName='ShadowBot.Shell'; Path="$shadowbotHome\ShadowBot.Shell.exe"}
-            [pscustomobject]@{SessionId=$session; ProcessName='python'; Path="$root\python.exe"}
+    $fixture | Add-Member ScriptMethod Kill { $this.Calls++; $this.HasExited = $true }
+    $fixture | Add-Member ScriptMethod WaitForExit { $this.HasExited }
+    function Get-SwitchProcesses { if (!$fixture.HasExited) { $fixture } }
+    function New-ExitRequest($JobId = $null) {
+        $request = @{ directory = $shadowbotHome; jobId = $JobId }
+        $preview = Invoke-UiApi '/api/shadowbot/exit-plan' $request
+        if ($preview.targets.Count -ne 1 -or $preview.targets[0].id -ne 123 -or $preview.targets[0].Keys.Count -ne 2 -or
+            $preview.manual.Count -ne 0 -or !$preview.token) { throw 'Invalid process preview.' }
+        $request + @{ confirmed = $true; token = $preview.token }
+    }
+    $view = Get-UiState @{shadowbotDir=$shadowbotHome}
+    Assert-Throws { Invoke-UiApi '/api/shadowbot/exit-plan' @{directory=$root; jobId=$null} } '未确认' 'Accepted a different installation.'
+    $request = New-ExitRequest
+    $request.confirmed = $false
+    Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' $request } '确认' 'Accepted an unconfirmed exit.'
+    $request.confirmed = $true
+    $fixture.StartTime = $fixture.StartTime.AddSeconds(1)
+    Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' $request } '进程已变化' 'Killed a replacement process with a reused PID.'
+    $request = New-ExitRequest
+    $script:Ui.ExitPreview.timer = @{Elapsed=[timespan]::FromSeconds(61)}
+    Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' $request } '已失效' 'Accepted an expired preview.'
+    $request = New-ExitRequest
+    if ($fixture.Calls -ne 0) { throw 'An invalid request reached Kill.' }
+    if ((Invoke-UiApi '/api/shadowbot/force-exit' $request).message -ne '影刀已退出。' -or $fixture.Calls -ne 1) { throw 'Manual installation was rejected.' }
+    $fixture.HasExited = $false
+    Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' $request } '已失效' 'Replayed a confirmation.'
+
+    # Another console or CLI may have acquired the lock after the preview.
+    foreach ($lock in $repository, $agentPath) {
+        $request = New-ExitRequest
+        $held = [Threading.ManualResetEventSlim]::new()
+        $release = [Threading.ManualResetEventSlim]::new()
+        $worker = [PowerShell]::Create()
+        try {
+            [void]$worker.AddScript({
+                param($Repository, $Lock, $Held, $Release)
+                . (Join-Path $Repository 'scripts/activation.ps1')
+                Invoke-InstallationLock $Lock { $Held.Set(); [void]$Release.Wait(15000) }
+            }).AddArgument($repository).AddArgument($lock).AddArgument($held).AddArgument($release)
+            $pending = $worker.BeginInvoke()
+            if (!$held.Wait(10000)) { throw 'Fixture failed to take the installation lock.' }
+            Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' $request } '另一个安装' 'Failed to respect an installation lock.'
+            if ($fixture.Calls -ne 1) { throw 'A second console terminated a process.' }
+        } finally {
+            $release.Set()
+            $worker.EndInvoke($pending)
+            $worker.Dispose(); $held.Dispose(); $release.Dispose()
         }
-        $targets = @(Get-ShadowBotExitTargets $shadowbotHome)
-        if ($targets.Count -ne 1 -or $targets[0].Path -notmatch 'support_X86') { throw 'Wrong force-exit targets.' }
-        if (@(Get-SwitchProcesses | Where-Object ProcessName -eq 'ShadowBot.ChromeBridge').Count -ne 1) { throw 'Wait and force-exit disagree on ChromeBridge.' }
     }
+    $script:Ui.Job = @{ Id = 1; Done = $false; Directory = $shadowbotHome }
+    if ((Get-UiState @{}).shadowbot.directory -ne $shadowbotHome) { throw 'Refresh forgot the selected installation.' }
+    $script:Ui.Job = $null
     @{ agentPath = (Join-Path (Join-Path $shadowbotHome 'agent') 'opencode.exe'); harnesses = @{ pi = @{ version = '1.5.2' } } } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $state 'install.json')
     @{ mode = 'pi' } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $state 'backend.json')
     Set-Content -LiteralPath (Join-Path $state 'switch.pending.json') -Value '{}'
@@ -322,28 +365,37 @@ try {
         throw 'Task logs must preserve readable Chinese, warning and stderr text without PowerShell XML.'
     }
 
+    $script:Ui.DisplayedDirectory = $shadowbotHome
+    $idleRequest = New-ExitRequest
     Start-TestJob @('running')
     Wait-TestJob { (Get-UiJobProgress @{ id = $script:Ui.Job.Id }).waiting }
+    Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' $idleRequest } '任务已变化' 'Reused idle confirmation during a job.'
+    $oldRequest = New-ExitRequest $script:Ui.Job.Id
     if (!(Invoke-UiApi '/api/jobs/stop' @{ id = $script:Ui.Job.Id }).accepted) { throw 'A waiting job must accept cancellation.' }
+    Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' $oldRequest } '没有在等待' 'Accepted confirmation after cancellation.'
     Wait-TestJob { $script:Ui.Job.Done }
+    Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' $oldRequest } '任务已变化' 'Reused a job confirmation while idle.'
     $progress = Get-UiJobProgress @{ id = $script:Ui.Job.Id }
     if (!$progress.stopped -or $progress.waiting -or $progress.exitCode -eq 0 -or (Test-Path (Join-Path $jobProject 'changed'))) { throw 'Cancellation must be acknowledged before any mutation.' }
 
     # The final wait cannot finish while force-exit is still inspecting its result.
-    $script:Ui.DisplayedDirectory = $shadowbotHome
     Start-TestJob @('running', 'race')
     Wait-TestJob { (Get-UiJobProgress @{ id = $script:Ui.Job.Id }).waiting }
+    Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' $oldRequest } '任务已变化' 'Reused a job confirmation for the next job.'
+    $oldRequest.jobId = $script:Ui.Job.Id
+    Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' $oldRequest } '已失效' 'Reused an old token with a new job ID.'
     & {
-        function Stop-ShadowBotForSwitch($Directory) {
+        function Stop-ShadowBotForSwitch($Plan) {
+            if ($Plan.targets[0].id -ne 123) { throw 'Expected the previewed process.' }
             Remove-Item -LiteralPath (Join-Path $jobProject 'running')
             Wait-TestJob { Test-Path (Join-Path $jobProject 'snapshot') }
             Set-Content (Join-Path $jobProject 'release') 'continue'
             Start-Sleep -Milliseconds 700
             if (Test-Path (Join-Path $jobProject 'changed')) { throw 'Mutation started during force-exit.' }
         }
-        Invoke-UiApi '/api/shadowbot/force-exit' @{confirmed=$true; directory=$shadowbotHome}
+        Invoke-UiApi '/api/shadowbot/force-exit' (New-ExitRequest $script:Ui.Job.Id)
         Wait-TestJob { Test-Path (Join-Path $jobProject 'changed') }
-        Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' @{confirmed=$true; directory=$shadowbotHome} } '没有在等待' 'Late force-exit accepted.'
+        Assert-Throws { New-ExitRequest $script:Ui.Job.Id } '没有在等待' 'Late force-exit accepted.'
     }
     Set-Content (Join-Path $jobProject 'finish') 'continue'
     Wait-TestJob { $script:Ui.Job.Done }
@@ -365,6 +417,7 @@ try {
     # Repair waits again after changing the locator; that wait cannot be cancelled.
     Start-TestJob @('second') 'repair'
     Wait-TestJob { Test-Path (Join-Path $jobProject 'running') }
+    Assert-Throws { New-ExitRequest $script:Ui.Job.Id } '没有在等待' 'A repair exposed force-exit after mutation.'
     if ((Get-UiJobProgress @{ id = $script:Ui.Job.Id }).waiting -or (Stop-UiJob $script:Ui.Job)) { throw 'A second wait after mutation must refuse cancellation.' }
     [void]$script:Ui.Job.WaitControl.Cancel.Set()
     Remove-Item -LiteralPath (Join-Path $jobProject 'running')
@@ -373,7 +426,10 @@ try {
     if ($script:Ui.Job.Stopped -or $script:Ui.Job.ExitCode -ne 0) { throw 'Repair must ignore late requests in subsequent waits.' }
 
     Start-TestJob @('running', 'timeout')
+    Wait-TestJob { (Get-UiJobProgress @{ id = $script:Ui.Job.Id }).waiting }
+    $expired = New-ExitRequest $script:Ui.Job.Id
     Wait-TestJob { $script:Ui.Job.Done }
+    Assert-Throws { Invoke-UiApi '/api/shadowbot/force-exit' $expired } '任务已变化' 'Accepted confirmation after timeout.'
     if ($script:Ui.Job.Stopped -or $script:Ui.Job.ExitCode -eq 0 -or (Test-Path (Join-Path $jobProject 'changed'))) { throw 'Timeout must fail without claiming cancellation or mutating.' }
     $script:Ui.Project = $repository
 
@@ -381,7 +437,7 @@ try {
     $project = Join-Path $root 'project'
     New-Item -ItemType Directory -Path (Join-Path $project 'scripts') | Out-Null
     foreach ($name in @('ui.ps1', 'ui', 'harnesses')) { Copy-Item -LiteralPath (Join-Path $repository $name) -Destination $project -Recurse }
-    foreach ($name in @('ui-server.ps1', 'harnesses.ps1', 'discovery.ps1', 'processes.ps1', 'runtime.ps1', 'upstream.ps1', 'toolchain.ps1')) { Copy-Item -LiteralPath (Join-Path $repository "scripts/$name") -Destination (Join-Path $project 'scripts') }
+    foreach ($name in @('ui-server.ps1', 'activation.ps1', 'harnesses.ps1', 'discovery.ps1', 'processes.ps1', 'runtime.ps1', 'upstream.ps1', 'toolchain.ps1')) { Copy-Item -LiteralPath (Join-Path $repository "scripts/$name") -Destination (Join-Path $project 'scripts') }
     $log = Join-Path $root 'server.log'
     $server = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-File', (Join-Path $project 'ui.ps1'), '-NoBrowser') -RedirectStandardOutput $log -PassThru -NoNewWindow
     $url = $null
