@@ -197,8 +197,12 @@ test('force-exit is offered only for valid installations and idle or waiting job
   const control = () => context.shadowbotSection().children[0].children[1];
   assert.equal(control().props.id, 'shadowbot-force-exit');
   assert.equal(control().props.disabled, false);
-  assert.match(JSON.stringify(context.taskSection()), /请妥善保存工作后结束下列影刀相关进程。.*#shadowbot-force-exit/);
-  assert.match(JSON.stringify(context.taskSection()), /Harness → 影刀标题右侧/);
+  const waiting = context.taskSection();
+  const notice = waiting.children.find(node => node.props?.role === 'status');
+  assert.match(JSON.stringify(notice), /请妥善保存工作后结束下列影刀相关进程。/);
+  assert.equal(notice.children.some(node => node.tag === 'a' || node.tag === 'button'), false);
+  assert.doesNotMatch(JSON.stringify(waiting), /#shadowbot-force-exit|定位到/);
+  assert.match(JSON.stringify(waiting), /Harness → 影刀标题右侧/);
   host.version = null;
   assert.ok(control().props.disabled);
   assert.doesNotMatch(JSON.stringify(context.taskSection()), /#shadowbot-force-exit|强制退出影刀/);

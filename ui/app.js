@@ -740,9 +740,8 @@ function taskSection() {
     steps.push(h('li', { class: `step is-${status}`, 'aria-current': status === 'current' ? 'step' : null }, icon(marks[0], 16, marks[1], marks[2]), h('span', null, step.label)));
   });
   const last = [...job.lines].reverse().find(line => line.trim());
-  const showExit = running && job.waiting && canForceExit();
   const lines = job.lines.slice(-400);
-  if (showExit) lines.push('可在 Harness → 影刀标题右侧点击「强制退出影刀」。');
+  if (running && job.waiting && canForceExit()) lines.push('可在 Harness → 影刀标题右侧点击「强制退出影刀」。');
   const statusText = job.stopped ? '已停止' : failed ? '没有完成' : '已完成';
   const caret = icon('caret');
   if (!job.collapsed) caret.classList.add('flip');
@@ -759,12 +758,6 @@ function taskSection() {
       running && job.waiting ? h('div', { class: 'notice', role: 'status' },
         icon('warning', 20, null, 'warn'),
         h('span', { class: 'strong' }, '请妥善保存工作后结束下列影刀相关进程。'),
-        showExit && h('a', { href: '#shadowbot-force-exit', onclick: event => {
-          event.preventDefault();
-          const control = document.getElementById('shadowbot-force-exit');
-          control.scrollIntoView({ block: 'center' });
-          control.focus({ preventScroll: true });
-        } }, '定位到「强制退出影刀」'),
         h('span', { class: 'muted push' }, '剩余 ', h('span', { 'data-clock': 'remaining' }, clock(job.waitSeconds - (Date.now() - job.waitStartedAt) / 1000)))) : null,
       failed ? problemBlock(job.stopped ? '已停止等待，没有切换。' : (last || '任务没有完成，原因见下方日志。').trim().replace(/^ShadowBot Switch：/, '')) : null,
       job.pollError ? problemBlock(job.pollError) : null,
